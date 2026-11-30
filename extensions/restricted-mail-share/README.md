@@ -2,6 +2,8 @@
 
 A separate read-only Cloudflare Worker for sharing one mailbox's Claude / Anthropic correspondence. It uses the existing D1 database through a binding. It does not change Cloud Mail's code, account ownership, messages, or mail routing.
 
+The supplemental [administrator privacy guard](admin-privacy/README.md) protects the existing management interfaces while preserving their live services and configuration.
+
 ## Runtime settings
 
 Deploy `src/worker.mjs` and `src/ui.mjs` as ES modules using the Cloudflare connector's multipart Worker upload API. Use compatibility date `2026-11-30`. Bind the existing mail D1 database as `MAIL_DB`.
