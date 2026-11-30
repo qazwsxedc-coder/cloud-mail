@@ -43,6 +43,8 @@ Browser sessions use signed, host-only HttpOnly/Secure/SameSite cookies lasting 
 
 Entering the mailbox, switching mailboxes, reloading the page, and refreshing the list never load or select a message body. Switching cancels the old list request and clears its message reader before loading the new selection. A body is requested only after the viewer clicks a message. Remote images, pixels, scripts, and other remote resources remain blocked even in an opened message. An external link opened deliberately can still expose the viewer's request IP to the target website.
 
+The sharing interface supports Chinese and Vietnamese. Language selectors are available before and after login. The initial language follows the browser's language preferences (Vietnamese when present, otherwise Chinese), and an explicit choice is saved locally when browser storage is available. Language changes translate interface labels and known API errors in place without fetching or reopening message bodies. Mail subjects and contents retain their original text; no translation service is contacted.
+
 ## Validation
 
 Run `npm test` with an existing Node.js 24 installation. Tests use built-in `node:test`, Web Crypto, and an in-memory SQLite database; no dependency installation is necessary. Before release, also verify authentication, permitted and forbidden message IDs, query overrides, and write rejection against the deployed Worker. Source publishing is independent from deployment.
