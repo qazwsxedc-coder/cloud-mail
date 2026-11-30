@@ -1,6 +1,6 @@
 # Restricted Cloud Mail sharing
 
-A separate read-only Cloudflare Worker for sharing one mailbox's Claude / Anthropic correspondence. It uses the existing D1 database through a binding. It does not change Cloud Mail's code, account ownership, messages, or mail routing.
+A separate read-only Cloudflare Worker for sharing explicitly authorized mailboxes' Claude / Anthropic correspondence. It uses the existing D1 database through a binding. It does not change Cloud Mail's code, account ownership, messages, or mail routing.
 
 The supplemental [administrator privacy guard](admin-privacy/README.md) protects the existing management interfaces while preserving their live services and configuration.
 
@@ -13,19 +13,19 @@ Set these independently from Git:
 - `SHARE_ENABLED`: plain text `true` to enable, `false` to close access.
 - `SHARE_PASSWORD`: secret text containing an independently generated strong sharing password.
 - `SHARE_SESSION_KEY`: secret text with at least 32 random bytes; rotate it when changing the password to invalidate existing sessions.
-- `SHARE_POLICY`: secret text JSON with `accountId`, `ownerId`, `mailbox`, and optional `threadSubjects`. Approved thread subjects must be individually verified to concern Claude. Keep real mailbox details and correspondence subjects out of Git.
+- `SHARE_POLICY`: secret text JSON with a `mailboxes` allowlist. Each entry contains `accountId`, `ownerId`, `mailbox`, and optional `threadSubjects`. The previous single-mailbox object is also supported. Approved thread subjects must be individually verified to concern Claude. Keep real mailbox details and correspondence subjects out of Git.
 
 Example policy with placeholders:
 
 ```json
-{"accountId":123,"ownerId":1,"mailbox":"shared@example.org","threadSubjects":[]}
+{"mailboxes":[{"accountId":123,"ownerId":1,"mailbox":"shared@example.org","threadSubjects":[]},{"accountId":456,"ownerId":1,"mailbox":"another@example.org","threadSubjects":[]}]}
 ```
 
 Enable Workers Logs and Traces with query-string redaction. The application never logs credentials, cookies, message subjects, bodies, or database responses. Enable the Worker workers.dev URL and disable preview URLs.
 
 ## Access rules
 
-Every list and detail query enforces the fixed mailbox, owning user, active mailbox, and non-deleted message. Both routes apply the same additional message policy:
+The mailbox selector only contains this allowlist. Every list and detail query enforces the selected authorized mailbox, owning user, active mailbox, and non-deleted message. Both routes apply the same additional message policy:
 
 - Incoming mail from `anthropic.com`, `claude.com`, `claude.ai`, and their subdomains.
 - Incoming Goodstack mail only when the subject or sender name explicitly identifies Claude / Anthropic, or when its exact normalized subject is an individually approved Claude correspondence thread.
@@ -36,7 +36,7 @@ Unlisted API routes, mailbox override parameters, writing operations, public API
 
 Browser sessions use signed, host-only HttpOnly/Secure/SameSite cookies lasting 12 hours. Sessions are bound to the policy and origin. Updating the policy, disabling access, or rotating the signing key revokes access. The password is entered in the page, never in a URL. Email HTML is shown in a separate sandbox with active content and remote resources blocked.
 
-Entering the mailbox, reloading the page, and refreshing the list never load or select a message body. A body is requested only after the viewer clicks a message. Remote images, pixels, scripts, and other remote resources remain blocked even in an opened message. An external link opened deliberately can still expose the viewer's request IP to the target website.
+Entering the mailbox, switching mailboxes, reloading the page, and refreshing the list never load or select a message body. Switching cancels the old list request and clears its message reader before loading the new selection. A body is requested only after the viewer clicks a message. Remote images, pixels, scripts, and other remote resources remain blocked even in an opened message. An external link opened deliberately can still expose the viewer's request IP to the target website.
 
 ## Validation
 

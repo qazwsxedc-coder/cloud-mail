@@ -192,3 +192,67 @@ test('an empty scan still supplies a cursor for older matching messages', async 
   const second = await (await worker.fetch(request('/api/messages?before=' + first.nextCursor, { headers: { Cookie: auth } }), env)).json();
   assert.deepEqual(second.messages.map(m => m.id), [1]);
 });
+
+const secondPolicy = { accountId: 9, ownerId: 3, mailbox: 'dalian@example.org', threadSubjects: [] };
+function setupMultiple(rows = []) {
+  const fixture = setup(rows);
+  fixture.database.exec("INSERT INTO account VALUES(9,3,'dalian@example.org',0,0)");
+  fixture.env.SHARE_POLICY = JSON.stringify({ mailboxes: [policy, secondPolicy] });
+  return fixture;
+}
+
+test('shared mailbox selection is limited to explicitly authorized mailboxes', async () => {
+  const { env } = setupMultiple([
+    row(1),
+    row(2, { account_id: 9, to_email: 'dalian@example.org' }),
+    row(3, { account_id: 9, to_email: 'dalian@example.org', send_email: 'noreply@tm.openai.com', name: 'OpenAI', subject: 'OpenAI code' }),
+    row(4, { account_id: 8, to_email: 'private@example.org' })
+  ]);
+  const auth = await cookie(env);
+  const headers = { Cookie: auth };
+  const first = await (await worker.fetch(request('/api/messages', { headers }), env)).json();
+  assert.equal(first.mailboxId, 7);
+  assert.deepEqual(first.messages.map(m => m.id), [1]);
+  assert.deepEqual(first.mailboxes, [{ id: 7, email: 'info@example.org' }, { id: 9, email: 'dalian@example.org' }]);
+  const second = await (await worker.fetch(request('/api/messages?mailbox=9', { headers }), env)).json();
+  assert.equal(second.mailbox, 'dalian@example.org');
+  assert.deepEqual(second.messages.map(m => m.id), [2]);
+  assert.equal((await worker.fetch(request('/api/messages/2?mailbox=9', { headers }), env)).status, 200);
+  for (const path of ['/api/messages?mailbox=8', '/api/messages/4?mailbox=8', '/api/messages/1?mailbox=9', '/api/messages/2?mailbox=7', '/api/messages/3?mailbox=9']) {
+    assert.equal((await worker.fetch(request(path, { headers }), env)).status, 404, path);
+  }
+  for (const path of ['/api/messages?mailbox=9&mailbox=7', '/api/messages/2?mailbox=9&mailbox=7', '/api/messages?mailbox=9%20OR%201=1']) {
+    assert.equal((await worker.fetch(request(path, { headers }), env)).status, 400, path);
+  }
+});
+
+test('an authorized empty mailbox remains selectable without exposing another mailbox', async () => {
+  const { env } = setupMultiple([row(1)]);
+  const auth = await cookie(env);
+  const response = await worker.fetch(request('/api/messages?mailbox=9', { headers: { Cookie: auth } }), env);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.mailboxId, 9);
+  assert.deepEqual(data.messages, []);
+  assert.equal(data.nextCursor, null);
+});
+
+test('expanding the policy requires a fresh session with the unchanged shared password', async () => {
+  const { env, database } = setup([row(1)]);
+  const previous = await cookie(env);
+  database.exec("INSERT INTO account VALUES(9,3,'dalian@example.org',0,0)");
+  env.SHARE_POLICY = JSON.stringify({ mailboxes: [policy, secondPolicy] });
+  assert.equal((await worker.fetch(request('/api/messages', { headers: { Cookie: previous } }), env)).status, 401);
+  const fresh = await cookie(env);
+  assert.equal((await worker.fetch(request('/api/messages?mailbox=9', { headers: { Cookie: fresh } }), env)).status, 200);
+});
+
+test('mailbox ownership remains enforced for every shared selection', async () => {
+  const { env, database } = setupMultiple([row(2, { account_id: 9, to_email: 'dalian@example.org' })]);
+  const auth = await cookie(env);
+  database.exec('UPDATE account SET user_id=99 WHERE account_id=9');
+  const headers = { Cookie: auth };
+  const result = await (await worker.fetch(request('/api/messages?mailbox=9', { headers }), env)).json();
+  assert.deepEqual(result.messages, []);
+  assert.equal((await worker.fetch(request('/api/messages/2?mailbox=9', { headers }), env)).status, 404);
+});

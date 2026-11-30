@@ -53,15 +53,36 @@ export function isAllowedMessage(row, policy) {
   return false;
 }
 
-function policyFrom(env) {
+function policiesFrom(env) {
   const config = JSON.parse(env.SHARE_POLICY || '{}');
-  if (!Number.isSafeInteger(config.accountId) || config.accountId < 1 || !Number.isSafeInteger(config.ownerId) || config.ownerId < 1 || !address(config.mailbox)) {
-    throw new Error('Invalid share policy');
+  const entries = Object.hasOwn(config, 'mailboxes') ? config.mailboxes : [config];
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 20) throw new Error('Invalid shared mailboxes');
+  const ids = new Set();
+  const emails = new Set();
+  return entries.map(entry => {
+    if (!entry || !Number.isSafeInteger(entry.accountId) || entry.accountId < 1 || !Number.isSafeInteger(entry.ownerId) || entry.ownerId < 1 || !address(entry.mailbox)) throw new Error('Invalid share policy');
+    const mailbox = address(entry.mailbox);
+    if (ids.has(entry.accountId) || emails.has(mailbox)) throw new Error('Duplicate shared mailbox');
+    ids.add(entry.accountId); emails.add(mailbox);
+    if (entry.threadSubjects !== undefined && (!Array.isArray(entry.threadSubjects) || entry.threadSubjects.some(s => typeof s !== 'string' || !s.trim()))) throw new Error('Invalid approved threads');
+    return { accountId: entry.accountId, ownerId: entry.ownerId, mailbox, threadSubjects: (entry.threadSubjects || []).map(normalizeSubject) };
+  });
+}
+
+function selectedPolicy(url, policies) {
+  const selected = url.searchParams.get('mailbox');
+  if (selected === null) return policies[0];
+  return policies.find(policy => String(policy.accountId) === selected);
+}
+
+function validParameters(url, allowed) {
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length || keys.some(key => !allowed.includes(key))) return false;
+  const mailbox = url.searchParams.get('mailbox');
+  if (mailbox !== null && (!/^[1-9]\d{0,14}$/.test(mailbox) || !Number.isSafeInteger(Number(mailbox)))) {
+    return false;
   }
-  if (config.threadSubjects !== undefined && (!Array.isArray(config.threadSubjects) || config.threadSubjects.some(s => typeof s !== 'string' || !s.trim()))) {
-    throw new Error('Invalid approved threads');
-  }
-  return { accountId: config.accountId, ownerId: config.ownerId, mailbox: address(config.mailbox), threadSubjects: (config.threadSubjects || []).map(normalizeSubject) };
+  return true;
 }
 
 function b64(bytes) {
@@ -149,7 +170,7 @@ async function route(request, env) {
   if (env.SHARE_ENABLED !== 'true') return reply({ error: '共享已关闭' }, 503);
   if (!env.SHARE_PASSWORD || !env.SHARE_SESSION_KEY || env.SHARE_SESSION_KEY.length < 32) throw new Error('Missing share credentials');
   const url = new URL(request.url);
-  const policy = policyFrom(env);
+  const policies = policiesFrom(env);
   const path = url.pathname;
   if (path === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
@@ -172,8 +193,9 @@ async function route(request, env) {
     if (request.method !== 'GET') return reply({ error: '共享邮箱仅支持查看' }, 405, { Allow: 'GET' });
     if (!await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
     if (path === '/api/messages') {
-      const keys = [...url.searchParams.keys()];
-      if (keys.some(k => k !== 'before') || keys.length > 1) return reply({ error: '请求参数无效' }, 400);
+      if (!validParameters(url, ['before', 'mailbox'])) return reply({ error: '请求参数无效' }, 400);
+      const policy = selectedPolicy(url, policies);
+      if (!policy) return reply({ error: '邮箱不可访问' }, 404);
       const raw = url.searchParams.get('before');
       if (raw !== null && (!/^[1-9]\d{0,14}$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return reply({ error: '请求参数无效' }, 400);
       const cursor = raw === null ? Number.MAX_SAFE_INTEGER : Number(raw);
@@ -188,9 +210,13 @@ async function route(request, env) {
         if (messages.length === PAGE_SIZE) break;
       }
       const hasMore = examined < results.length;
-      return reply({ mailbox: policy.mailbox, messages, nextCursor: hasMore ? last : null });
+      return reply({ mailbox: policy.mailbox, mailboxId: policy.accountId,
+        mailboxes: policies.map(p => ({ id: p.accountId, email: p.mailbox })),
+        messages, nextCursor: hasMore ? last : null });
     }
-    if (url.search) return reply({ error: '请求参数无效' }, 400);
+    if (!validParameters(url, ['mailbox'])) return reply({ error: '请求参数无效' }, 400);
+    const policy = selectedPolicy(url, policies);
+    if (!policy) return reply({ error: '邮箱不可访问' }, 404);
     const id = Number(path.split('/').at(-1));
     if (!Number.isSafeInteger(id) || id < 1) return reply({ error: '邮件不存在' }, 404);
     const row = await env.MAIL_DB.prepare(`SELECT ${META},e.content,e.text ${SCOPE} AND e.email_id=?4`).bind(...scopeParams(policy), id).first();
