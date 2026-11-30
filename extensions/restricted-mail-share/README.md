@@ -34,6 +34,8 @@ Unlisted API routes, mailbox override parameters, writing operations, public API
 
 Browser sessions use signed, host-only HttpOnly/Secure/SameSite cookies lasting 12 hours. Sessions are bound to the policy and origin. Updating the policy, disabling access, or rotating the signing key revokes access. The password is entered in the page, never in a URL. Email HTML is shown in a separate sandbox with active content and remote resources blocked.
 
+Entering the mailbox, reloading the page, and refreshing the list never load or select a message body. A body is requested only after the viewer clicks a message. Remote images, pixels, scripts, and other remote resources remain blocked even in an opened message. An external link opened deliberately can still expose the viewer's request IP to the target website.
+
 ## Validation
 
 Run `npm test` with an existing Node.js 24 installation. Tests use built-in `node:test`, Web Crypto, and an in-memory SQLite database; no dependency installation is necessary. Before release, also verify authentication, permitted and forbidden message IDs, query overrides, and write rejection against the deployed Worker. Source publishing is independent from deployment.
