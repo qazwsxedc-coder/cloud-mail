@@ -1,12 +1,12 @@
 # Restricted Cloud Mail sharing
 
-A separate read-only Cloudflare Worker for sharing explicitly authorized mailboxes' Claude / Anthropic correspondence. It uses the existing D1 database through a binding. It does not change Cloud Mail's code, account ownership, messages, or mail routing.
+A separate Cloudflare Worker for sharing authorized mailboxes' Claude / Anthropic correspondence. It uses the existing D1 database through a binding. Mail remains read-only; optional self-service creation adds new administrator-owned mailboxes. It does not change Cloud Mail's code, existing account ownership, messages, or mail routing.
 
 The supplemental [administrator privacy guard](admin-privacy/README.md) protects the existing management interfaces while preserving their live services and configuration.
 
 ## Runtime settings
 
-Deploy `src/worker.mjs` and `src/ui.mjs` as ES modules using the Cloudflare connector's multipart Worker upload API. Use compatibility date `2026-11-30`. Bind the existing mail D1 database as `MAIL_DB`.
+Deploy `src/worker.mjs`, `src/ui.mjs`, and `src/self-service.mjs` as ES modules using the Cloudflare connector's multipart Worker upload API. Use compatibility date `2026-11-30`. Bind the existing mail D1 database as `MAIL_DB`.
 
 Set these independently from Git:
 
@@ -14,6 +14,7 @@ Set these independently from Git:
 - `SHARE_PASSWORD`: secret text containing an independently generated strong sharing password.
 - `SHARE_SESSION_KEY`: secret text with at least 32 random bytes; rotate it when changing the password to invalidate existing sessions.
 - `SHARE_POLICY`: secret text JSON with a `mailboxes` allowlist. Each entry contains `accountId`, `ownerId`, `mailbox`, and optional `threadSubjects`. The previous single-mailbox object is also supported. Approved thread subjects must be individually verified to concern Claude. Keep real mailbox details and correspondence subjects out of Git.
+- `SHARE_CREATION_POLICY`: optional configuration for authenticated self-service creation. Contains `enabled`, an immutable `shareId` namespace, fixed `domain`, fixed administrator `ownerId`, and `maxCreated` (default 100). Apply `migrations/0001_shared_mailbox_creation.sql` before enabling this setting. The domain and owner must already be represented in the explicit allowlist. Preserve these fields when setting only `enabled` to false.
 
 Example policy with placeholders:
 
@@ -25,14 +26,18 @@ Enable Workers Logs and Traces with query-string redaction. The application neve
 
 ## Access rules
 
-The mailbox selector only contains this allowlist. Every list and detail query enforces the selected authorized mailbox, owning user, active mailbox, and non-deleted message. Both routes apply the same additional message policy:
+The mailbox selector contains the explicit allowlist and active mailboxes created for this sharing group. Every list and detail query enforces the selected authorized mailbox, owning user, active mailbox, and non-deleted message. Both routes apply the same additional message policy:
 
 - Incoming mail from `anthropic.com`, `claude.com`, `claude.ai`, and their subdomains.
 - Incoming Goodstack mail only when the subject or sender name explicitly identifies Claude / Anthropic, or when its exact normalized subject is an individually approved Claude correspondence thread.
 - Sent mail only to these official or Goodstack domains and subject to the same brand / approved-thread rules. Mixed correspondence to other domains is excluded.
 - Body keyword matches alone never grant access; a Goodstack newsletter mentioning Claude must not expose other programmes.
 
-Unlisted API routes, mailbox override parameters, writing operations, public API tokens, and original Cloud Mail sessions grant no access. The Worker has no outbound-mail binding. All database statements are SELECTs. It does not serve attachments or proxy arbitrary URLs.
+Unlisted API routes, mailbox override parameters, public API tokens, and original Cloud Mail sessions grant no access. The Worker has no outbound-mail binding. It does not serve attachments or proxy arbitrary URLs. Mail remains read-only: sending, deleting, forwarding and changing message status are not exposed.
+
+When enabled, `POST /api/mailboxes` is the only write operation. It accepts a prefix only, requires the existing authenticated same-origin session and JSON, and creates a new address on the configured domain. Clients cannot supply an existing mailbox ID, different owner, domain, or namespace. Existing addresses (including deleted ones), reserved created addresses, and addresses with any prior inbound, outbound, recipient, cc or bcc history cannot be claimed. The creation and grant are committed together in one D1 batch transaction, with atomic uniqueness and capacity checks. No Cloudflare API token or administrator password is used by this endpoint.
+
+Newly created mailboxes are owned by the configured administrator and added to this sharing group's list. All people using this shared entry can see their permitted Claude / Anthropic mail. Created-mailbox records are separate from the explicit administrator allowlist. Ownership changes, soft deletion and revoked grants remove shared access immediately; normal administrator deletion cascades the corresponding grant. Turning off creation preserves already-created mailbox access. Changing the configuration requires re-login; creating a mailbox does not log other viewers out.
 
 Browser sessions use signed, host-only HttpOnly/Secure/SameSite cookies lasting 12 hours. Sessions are bound to the policy and origin. Updating the policy, disabling access, or rotating the signing key revokes access. The password is entered in the page, never in a URL. Email HTML is shown in a separate sandbox with active content and remote resources blocked.
 

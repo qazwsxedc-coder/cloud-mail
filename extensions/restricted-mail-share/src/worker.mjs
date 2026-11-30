@@ -1,4 +1,5 @@
 import { HTML } from './ui.mjs';
+import { creationSettings, sharedAccess, createSharedMailbox } from './self-service.mjs';
 
 const encoder = new TextEncoder();
 const COOKIE = '__Host-claude-share';
@@ -103,7 +104,8 @@ async function equalSecret(actual, expected, key) {
 }
 
 async function policyScope(env) {
-  return b64(await crypto.subtle.digest('SHA-256', encoder.encode(env.SHARE_POLICY)));
+  const scope = env.SHARE_CREATION_POLICY ? JSON.stringify([env.SHARE_POLICY, env.SHARE_CREATION_POLICY]) : env.SHARE_POLICY;
+  return b64(await crypto.subtle.digest('SHA-256', encoder.encode(scope)));
 }
 
 async function issueSession(env, origin) {
@@ -171,6 +173,7 @@ async function route(request, env) {
   if (!env.SHARE_PASSWORD || !env.SHARE_SESSION_KEY || env.SHARE_SESSION_KEY.length < 32) throw new Error('Missing share credentials');
   const url = new URL(request.url);
   const policies = policiesFrom(env);
+  const creation = creationSettings(env, policies);
   const path = url.pathname;
   if (path === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
@@ -189,12 +192,28 @@ async function route(request, env) {
     if (!await equalSecret(data.password, env.SHARE_PASSWORD, await hmacKey(env.SHARE_SESSION_KEY))) return reply({ error: '访问密码不正确' }, 401);
     return reply({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=${await issueSession(env, url.origin)}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict` });
   }
+  if (path === '/api/mailboxes') {
+    if (request.method !== 'POST') return reply({ error: '不支持此操作' }, 405, { Allow: 'POST' });
+    if (!await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
+    if (request.headers.get('Origin') !== url.origin) return reply({ error: '请求来源不匹配' }, 403);
+    if (url.search) return reply({ error: '请求参数无效' }, 400);
+    if (!creation?.enabled) return reply({ error: '当前共享未开放新增邮箱' }, 403);
+    if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return reply({ error: '请求格式无效' }, 415);
+    let data;
+    try { data = await smallJson(request); } catch { return reply({ error: '请求格式无效' }, 400); }
+    if (!data || typeof data.prefix !== 'string' || Object.keys(data).some(k => k !== 'prefix')) return reply({ error: '请求格式无效' }, 400);
+    const result = await createSharedMailbox(env.MAIL_DB, creation, data.prefix);
+    if (result.error) return reply({ error: result.error }, result.status);
+    const access = await sharedAccess(env.MAIL_DB, policies, creation);
+    return reply({ mailbox: result.mailbox, mailboxes: access.policies.map(p => ({ id: p.accountId, email: p.mailbox })), creation: access.creation }, 201);
+  }
   if (path === '/api/messages' || /^\/api\/messages\/\d+$/.test(path)) {
     if (request.method !== 'GET') return reply({ error: '共享邮箱仅支持查看' }, 405, { Allow: 'GET' });
     if (!await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
+    const access = await sharedAccess(env.MAIL_DB, policies, creation);
     if (path === '/api/messages') {
       if (!validParameters(url, ['before', 'mailbox'])) return reply({ error: '请求参数无效' }, 400);
-      const policy = selectedPolicy(url, policies);
+      const policy = selectedPolicy(url, access.policies);
       if (!policy) return reply({ error: '邮箱不可访问' }, 404);
       const raw = url.searchParams.get('before');
       if (raw !== null && (!/^[1-9]\d{0,14}$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return reply({ error: '请求参数无效' }, 400);
@@ -211,11 +230,11 @@ async function route(request, env) {
       }
       const hasMore = examined < results.length;
       return reply({ mailbox: policy.mailbox, mailboxId: policy.accountId,
-        mailboxes: policies.map(p => ({ id: p.accountId, email: p.mailbox })),
+        mailboxes: access.policies.map(p => ({ id: p.accountId, email: p.mailbox })), creation: access.creation,
         messages, nextCursor: hasMore ? last : null });
     }
     if (!validParameters(url, ['mailbox'])) return reply({ error: '请求参数无效' }, 400);
-    const policy = selectedPolicy(url, policies);
+    const policy = selectedPolicy(url, access.policies);
     if (!policy) return reply({ error: '邮箱不可访问' }, 404);
     const id = Number(path.split('/').at(-1));
     if (!Number.isSafeInteger(id) || id < 1) return reply({ error: '邮件不存在' }, 404);
@@ -232,7 +251,7 @@ export default {
     catch {
       // Do not log credentials, cookies, subjects, bodies, or database responses.
       console.error(JSON.stringify({ event: 'share_request_failed', method: request.method }));
-      return reply({ error: '暂时无法读取邮件，请稍后再试' }, 503);
+      return reply({ error: '暂时无法处理请求，请稍后再试' }, 503);
     }
   }
 };
