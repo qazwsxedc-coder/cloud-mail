@@ -256,3 +256,61 @@ test('mailbox ownership remains enforced for every shared selection', async () =
   assert.deepEqual(result.messages, []);
   assert.equal((await worker.fetch(request('/api/messages/2?mailbox=9', { headers }), env)).status, 404);
 });
+
+test('public sharing requires no password or cookie and preserves every mailbox and message restriction', async () => {
+  const { env, database } = setupMultiple([
+    row(1),
+    row(2, { send_email: 'other@example.net', subject: 'PRIVATE SUBJECT' }),
+    row(3, { account_id: 8, to_email: 'private@example.org', subject: 'PRIVATE MAILBOX' }),
+    row(4, { account_id: 9, to_email: 'dalian@example.org' })
+  ]);
+  env.SHARE_ACCESS_MODE = 'public';
+  delete env.SHARE_PASSWORD;
+  delete env.SHARE_SESSION_KEY;
+  const page = await worker.fetch(request('/'), env);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /data-access="public"/);
+  assert.doesNotMatch(html, /__SHARE_ACCESS__/);
+  assert.equal(page.headers.get('Set-Cookie'), null);
+  const list = await worker.fetch(request('/api/messages'), env);
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).messages.map(m => m.id), [1]);
+  assert.equal((await worker.fetch(request('/api/messages/1'), env)).status, 200);
+  assert.equal((await worker.fetch(request('/api/messages/4?mailbox=9'), env)).status, 200);
+  for (const path of ['/api/messages/2', '/api/messages/3?mailbox=8', '/api/messages?mailbox=8', '/api/messages/4?mailbox=7']) {
+    assert.equal((await worker.fetch(request(path), env)).status, 404, path);
+  }
+  assert.equal((await worker.fetch(request('/api/messages?ownerId=99'), env)).status, 400);
+  assert.equal((await worker.fetch(request('/api/messages/1', { method: 'DELETE' }), env)).status, 405);
+  assert.equal((await worker.fetch(request('/api/public/emailList'), env)).status, 404);
+  database.exec('UPDATE account SET user_id=99 WHERE account_id=9');
+  assert.equal((await worker.fetch(request('/api/messages/4?mailbox=9'), env)).status, 404);
+  assert.equal((await worker.fetch(request('/api/messages'), { ...env, SHARE_ENABLED: 'false' })).status, 503);
+});
+
+test('public mode supports stale login-page tabs without issuing an authentication cookie', async () => {
+  const { env } = setup();
+  env.SHARE_ACCESS_MODE = 'public';
+  delete env.SHARE_PASSWORD;
+  delete env.SHARE_SESSION_KEY;
+  const response = await worker.fetch(request('/api/session', { method: 'POST', headers: { Origin: origin } }), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, access: 'public' });
+  assert.equal(response.headers.get('Set-Cookie'), null);
+  assert.equal((await worker.fetch(request('/api/session', { method: 'POST', headers: { Origin: 'https://evil.test' } }), env)).status, 403);
+});
+
+test('password mode remains the default and unknown access modes fail closed', async () => {
+  const { env, statements } = setup([row(1)]);
+  assert.equal((await worker.fetch(request('/api/messages'), env)).status, 401);
+  env.SHARE_ACCESS_MODE = 'unexpected';
+  assert.equal((await worker.fetch(request('/api/messages'), env)).status, 503);
+  assert.equal(statements.length, 0);
+  env.SHARE_ACCESS_MODE = 'public';
+  assert.equal((await worker.fetch(request('/api/messages'), env)).status, 200);
+  env.SHARE_ACCESS_MODE = 'password';
+  assert.equal((await worker.fetch(request('/api/messages'), env)).status, 401);
+  const auth = await cookie(env);
+  assert.equal((await worker.fetch(request('/api/messages', { headers: { Cookie: auth } }), env)).status, 200);
+});

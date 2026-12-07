@@ -155,3 +155,22 @@ test('normal administrator account deletion cascades only its share registration
   assert.equal(database.prepare('SELECT COUNT(*) AS n FROM shared_mailbox_created').get().n,0);
   assert.equal(database.prepare('SELECT COUNT(*) AS n FROM account').get().n,4);
 });
+
+test('public visitors can create a fresh mailbox without a cookie while same-origin and private-address guards remain',async()=>{
+  const{env,database}=setup();
+  env.SHARE_ACCESS_MODE='public';delete env.SHARE_PASSWORD;delete env.SHARE_SESSION_KEY;
+  assert.equal((await create(env,'',{prefix:'bad-origin'},{headers:{Origin:'https://evil.test'}})).status,403);
+  assert.equal((await create(env,'',{prefix:'missing-origin'},{headers:{Origin:''}})).status,403);
+  assert.equal((await create(env,'',{prefix:'private'})).status,409);
+  assert.equal((await create(env,'',{prefix:'safe',ownerId:4})).status,400);
+  assert.equal((await create(env,'',{prefix:'not-json'},{headers:{'Content-Type':'text/plain'}})).status,415);
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM shared_mailbox_created').get().n,0);
+  const response=await create(env,'',{prefix:'public-visitor'});
+  assert.equal(response.status,201);assert.equal(response.headers.get('Set-Cookie'),null);
+  const created=await response.json();
+  assert.equal(created.mailbox.email,'public-visitor@example.org');
+  assert.equal(database.prepare('SELECT user_id FROM account WHERE account_id=?').get(created.mailbox.id).user_id,3);
+  const list=await get(env,'','/api/messages?mailbox='+created.mailbox.id);
+  assert.equal(list.status,200);assert.deepEqual((await list.json()).messages,[]);
+  assert.equal((await get(env,'','/api/messages?mailbox=8')).status,404);
+});

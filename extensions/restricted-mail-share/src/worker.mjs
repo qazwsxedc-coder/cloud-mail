@@ -170,7 +170,10 @@ function summary(row) {
 
 async function route(request, env) {
   if (env.SHARE_ENABLED !== 'true') return reply({ error: '共享已关闭' }, 503);
-  if (!env.SHARE_PASSWORD || !env.SHARE_SESSION_KEY || env.SHARE_SESSION_KEY.length < 32) throw new Error('Missing share credentials');
+  const mode = env.SHARE_ACCESS_MODE ?? 'password';
+  if (mode !== 'password' && mode !== 'public') throw new Error('Invalid share access mode');
+  const publicAccess = mode === 'public';
+  if (!publicAccess && (!env.SHARE_PASSWORD || !env.SHARE_SESSION_KEY || env.SHARE_SESSION_KEY.length < 32)) throw new Error('Missing share credentials');
   const url = new URL(request.url);
   const policies = policiesFrom(env);
   const creation = creationSettings(env, policies);
@@ -178,13 +181,15 @@ async function route(request, env) {
   if (path === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-    return reply(request.method === 'HEAD' ? '' : HTML.replaceAll('__CSP_NONCE__', nonce), 200, { 'Content-Security-Policy': csp }, true);
+    return reply(request.method === 'HEAD' ? '' : HTML.replaceAll('__CSP_NONCE__', nonce).replaceAll('__SHARE_ACCESS__', mode), 200, { 'Content-Security-Policy': csp }, true);
   }
   if (path === '/api/session' || path === '/api/logout') {
     if (request.method !== 'POST') return reply({ error: '不支持此操作' }, 405, { Allow: 'POST' });
     if (request.headers.get('Origin') !== url.origin) return reply({ error: '请求来源不匹配' }, 403);
     if (url.search) return reply({ error: '请求参数无效' }, 400);
     if (path === '/api/logout') return reply({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
+    // Older password-page tabs can enter public sharing without issuing a cookie.
+    if (publicAccess) return reply({ ok: true, access: 'public' });
     if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return reply({ error: '请求格式无效' }, 415);
     let data;
     try { data = await smallJson(request); } catch { return reply({ error: '请求格式无效' }, 400); }
@@ -194,7 +199,7 @@ async function route(request, env) {
   }
   if (path === '/api/mailboxes') {
     if (request.method !== 'POST') return reply({ error: '不支持此操作' }, 405, { Allow: 'POST' });
-    if (!await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
+    if (!publicAccess && !await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
     if (request.headers.get('Origin') !== url.origin) return reply({ error: '请求来源不匹配' }, 403);
     if (url.search) return reply({ error: '请求参数无效' }, 400);
     if (!creation?.enabled) return reply({ error: '当前共享未开放新增邮箱' }, 403);
@@ -209,7 +214,7 @@ async function route(request, env) {
   }
   if (path === '/api/messages' || /^\/api\/messages\/\d+$/.test(path)) {
     if (request.method !== 'GET') return reply({ error: '共享邮箱仅支持查看' }, 405, { Allow: 'GET' });
-    if (!await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
+    if (!publicAccess && !await hasSession(request, env)) return reply({ error: '请先输入访问密码' }, 401);
     const access = await sharedAccess(env.MAIL_DB, policies, creation);
     if (path === '/api/messages') {
       if (!validParameters(url, ['before', 'mailbox'])) return reply({ error: '请求参数无效' }, 400);
