@@ -173,6 +173,8 @@ async function route(request, env) {
   const mode = env.SHARE_ACCESS_MODE ?? 'password';
   if (mode !== 'password' && mode !== 'public') throw new Error('Invalid share access mode');
   const publicAccess = mode === 'public';
+  const fixedLanguage = env.SHARE_LANGUAGE ?? '';
+  if (fixedLanguage !== '' && fixedLanguage !== 'zh-CN') throw new Error('Invalid share language');
   if (!publicAccess && (!env.SHARE_PASSWORD || !env.SHARE_SESSION_KEY || env.SHARE_SESSION_KEY.length < 32)) throw new Error('Missing share credentials');
   const url = new URL(request.url);
   const policies = policiesFrom(env);
@@ -181,7 +183,7 @@ async function route(request, env) {
   if (path === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-    return reply(request.method === 'HEAD' ? '' : HTML.replaceAll('__CSP_NONCE__', nonce).replaceAll('__SHARE_ACCESS__', mode), 200, { 'Content-Security-Policy': csp }, true);
+    return reply(request.method === 'HEAD' ? '' : HTML.replaceAll('__CSP_NONCE__', nonce).replaceAll('__SHARE_ACCESS__', mode).replaceAll('__SHARE_LANGUAGE__', fixedLanguage), 200, { 'Content-Security-Policy': csp }, true);
   }
   if (path === '/api/session' || path === '/api/logout') {
     if (request.method !== 'POST') return reply({ error: '不支持此操作' }, 405, { Allow: 'POST' });

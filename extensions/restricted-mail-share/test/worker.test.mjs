@@ -314,3 +314,28 @@ test('password mode remains the default and unknown access modes fail closed', a
   const auth = await cookie(env);
   assert.equal((await worker.fetch(request('/api/messages', { headers: { Cookie: auth } }), env)).status, 200);
 });
+
+test('a separate public share exposes only its requested mailbox and can enforce Chinese-only UI', async () => {
+  const { env, database } = setupMultiple([
+    row(1),
+    row(2, { account_id: 9, to_email: 'MarcellaTurner@example.org' }),
+    row(3, { account_id: 9, to_email: 'MarcellaTurner@example.org', send_email: 'other@example.net' })
+  ]);
+  database.exec("UPDATE account SET email='MarcellaTurner@example.org' WHERE account_id=9");
+  env.SHARE_ACCESS_MODE = 'public';
+  env.SHARE_LANGUAGE = 'zh-CN';
+  env.SHARE_POLICY = JSON.stringify({ accountId: 9, ownerId: 3, mailbox: 'MarcellaTurner@example.org' });
+  const page = await worker.fetch(request('/'), env);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /data-language="zh-CN"/);
+  assert.doesNotMatch(html, /__SHARE_LANGUAGE__/);
+  const list = await (await worker.fetch(request('/api/messages'), env)).json();
+  assert.deepEqual(list.mailboxes, [{ id: 9, email: 'marcellaturner@example.org' }]);
+  assert.deepEqual(list.messages.map(m => m.id), [2]);
+  assert.equal((await worker.fetch(request('/api/messages/2'), env)).status, 200);
+  for (const path of ['/api/messages?mailbox=7', '/api/messages/1?mailbox=7', '/api/messages/3']) {
+    assert.equal((await worker.fetch(request(path), env)).status, 404, path);
+  }
+  assert.equal((await worker.fetch(request('/'), { ...env, SHARE_LANGUAGE: 'unexpected' })).status, 503);
+});

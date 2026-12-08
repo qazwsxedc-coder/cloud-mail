@@ -12,6 +12,7 @@ Set these independently from Git:
 
 - `SHARE_ENABLED`: plain text `true` to enable, `false` to close access.
 - `SHARE_ACCESS_MODE`: plain text `public` for direct access without a password or cookie, or `password` for password access (the default when omitted). Public access applies only to this sharing Worker's permitted mailboxes and messages.
+- `SHARE_LANGUAGE`: optional plain text `zh-CN` to force a Chinese-only interface and hide language selectors. When omitted, the Chinese / Vietnamese language selection remains available. Set this per sharing Worker.
 - `SHARE_PASSWORD`: secret text containing an independently generated strong sharing password; required only in password mode.
 - `SHARE_SESSION_KEY`: secret text with at least 32 random bytes; required only in password mode. Rotate it when changing the password to invalidate existing sessions.
 - `SHARE_POLICY`: secret text JSON with a `mailboxes` allowlist. Each entry contains `accountId`, `ownerId`, `mailbox`, and optional `threadSubjects`. The previous single-mailbox object is also supported. Approved thread subjects must be individually verified to concern Claude. Keep real mailbox details and correspondence subjects out of Git.
@@ -47,6 +48,8 @@ In password mode, browser sessions use signed, host-only HttpOnly/Secure/SameSit
 Entering the mailbox, switching mailboxes, reloading the page, and refreshing the list never load or select a message body. Switching cancels the old list request and clears its message reader before loading the new selection. A body is requested only after the viewer clicks a message. Remote images, pixels, scripts, and other remote resources remain blocked even in an opened message. An external link opened deliberately can still expose the viewer's request IP to the target website.
 
 The sharing interface supports Chinese and Vietnamese. Language selectors are available before and after login. The initial language follows the browser's language preferences (Vietnamese when present, otherwise Chinese), and an explicit choice is saved locally when browser storage is available. Language changes translate interface labels and known API errors in place without fetching or reopening message bodies. Mail subjects and contents retain their original text; no translation service is contacted.
+
+For a separate sharing entry, deploy the same modules as a new Worker with its own explicit `SHARE_POLICY`. Include only the requested mailbox in that policy. If creation is enabled for the new entry, use a new `shareId` namespace so mailboxes created for another sharing group never appear. `SHARE_LANGUAGE=zh-CN` overrides browser language and saved preferences for that entry.
 
 ## Validation
 
