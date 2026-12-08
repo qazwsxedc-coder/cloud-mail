@@ -1,9 +1,13 @@
 import { mailPrivacyPolicy, PRIVACY_VERSION, rewriteModulePaths, rewriteImportMaps } from './policy.mjs';
 import { installClientPrivacy } from './client.mjs';
+import { handleMailboxShare, SHARE_PREFIX } from './mailbox-share.mjs';
+import { installMailboxShare } from './share-client.mjs';
 
 const BOOT_PATH = '/__mail_privacy/boot.js';
 const BOOT = '(' + installClientPrivacy.toString() + ')(' + mailPrivacyPolicy.toString() + ');';
 const policy = mailPrivacyPolicy();
+const SHARE_SCRIPT = '(' + installMailboxShare.toString() + ')(' + mailPrivacyPolicy.toString() + ');';
+const SHARE_SCRIPT_PATH = SHARE_PREFIX + 'client.js';
 const EMAIL_RESPONSE = /^\/api\/(?:email|allEmail|star|public)\//;
 
 function transformedHeaders(response) {
@@ -52,8 +56,14 @@ export function contentSecurityPolicy(hashes = []) {
   return `default-src 'self'; script-src ${scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'none'; object-src 'none'; frame-src 'self' blob: https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; worker-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`;
 }
 
-async function protect(request, upstream) {
+async function protect(request, upstream, env) {
   const url = new URL(request.url);
+  if (url.pathname.startsWith(SHARE_PREFIX)) {
+    if (url.pathname === SHARE_SCRIPT_PATH && request.method === 'GET' && env.MAILBOX_SHARE_ENABLED === 'true') return new Response(SHARE_SCRIPT, { headers: {
+      'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
+    } });
+    return handleMailboxShare(request, env, upstream, sanitizeMailHtml);
+  }
   if (url.pathname === BOOT_PATH) return new Response(BOOT, { headers: {
     'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff', 'X-Mail-Privacy': PRIVACY_VERSION
@@ -92,7 +102,10 @@ async function protect(request, upstream) {
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Cache-Control', 'no-store');
   const protectedResponse = new HTMLRewriter()
-    .on('head', { element(el) { el.prepend(`<script src="${BOOT_PATH}?v=${PRIVACY_VERSION}"></script>`, { html: true }); } })
+    .on('head', { element(el) {
+      el.prepend(`<script src="${BOOT_PATH}?v=${PRIVACY_VERSION}"></script>`, { html: true });
+      if (env.MAILBOX_SHARE_ENABLED === 'true') el.append(`<script defer src="${SHARE_SCRIPT_PATH}?v=20261208-1"></script>`, { html: true });
+    } })
     .on('script', { element(el) {
       const src = el.getAttribute('src');
       if (src) {
@@ -124,7 +137,7 @@ export default {
     const host = new URL(request.url).hostname;
     const upstream = host === env.ORIGINAL_HOST ? env.ORIGINAL_MAIL : host === env.CUSTOM_HOST ? env.CUSTOM_MAIL : null;
     if (!upstream) return new Response('Unknown mail host', { status: 421 });
-    try { return await protect(request, upstream); }
+    try { return await protect(request, upstream, env); }
     catch {
       console.error(JSON.stringify({ event: 'mail_privacy_guard_failed' }));
       return Response.json({ code: 503, message: '邮件隐私保护暂时不可用，请稍后重试' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });

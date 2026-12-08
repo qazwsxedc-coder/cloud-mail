@@ -1,6 +1,7 @@
 work/
 outputs/
 node_modules/
+.wrangler/
 .env*
 *.private.json
 *.log
